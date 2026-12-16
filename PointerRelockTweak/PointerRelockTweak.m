@@ -15,7 +15,9 @@
 #import <objc/runtime.h>
 #import <stdio.h>
 
-static NSString *const kTargetBundle = @"com.mojang.minecraftpe";
+static NSArray<NSString *> *pr_target_bundles(void) {
+    return @[@"com.mojang.minecraftpe", @"com.familypc.mousetest"];
+}
 static char kForceOffKey;
 static char kSwizzleKey;
 static IMP gOrigSetNeeds;
@@ -46,8 +48,10 @@ static BOOL pr_is_target(void) {
     if (cached >= 0) return cached == 1;
     NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
     NSString *path = NSBundle.mainBundle.bundlePath ?: @"";
-    cached = ([bid isEqualToString:kTargetBundle] ||
-              [path rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound) ? 1 : 0;
+    BOOL match = [pr_target_bundles() containsObject:bid] ||
+                 [path rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound ||
+                 [path rangeOfString:@"com.familypc.mousetest.app"].location != NSNotFound;
+    cached = match ? 1 : 0;
     return cached == 1;
 }
 
