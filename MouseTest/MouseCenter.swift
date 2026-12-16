@@ -75,10 +75,11 @@ final class MouseCenter {
 
     static func vendor(_ mouse: GCMouse?) -> String {
         guard let mouse = mouse else { return "-" }
-        return mouse.vendorName ?? mouse.productCategory ?? "unknown"
+        let v = mouse.vendorName
+        return v.isEmpty ? mouse.productCategory : v
     }
 
-    func log(_ src: String, _ type: String, _ fields: [(String, String)] = [:], sync: Bool = true) {
+    func log(_ src: String, _ type: String, _ fields: [(String, String)] = [], sync: Bool = true) {
         EventLog.shared.log(src: src, type: type, fields: fields, sync: sync)
     }
 
@@ -235,7 +236,7 @@ final class MouseCenter {
             if fresh {
                 log("GC", "attach", [
                     ("vendor", Self.vendor(mouse)),
-                    ("product", mouse.productCategory ?? "-"),
+                    ("product", mouse.productCategory),
                     ("why", why),
                     ("mouseInput", "nil"),
                     ("current", GCMouse.current === mouse ? "yes" : "no"),
@@ -269,7 +270,7 @@ final class MouseCenter {
         if fresh {
             log("GC", "attach", [
                 ("vendor", Self.vendor(mouse)),
-                ("product", mouse.productCategory ?? "-"),
+                ("product", mouse.productCategory),
                 ("why", why),
                 ("mouseInput", "ok"),
                 ("current", GCMouse.current === mouse ? "yes" : "no"),

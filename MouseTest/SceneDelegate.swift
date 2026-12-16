@@ -15,7 +15,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         let supportsIndirect = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSupportsIndirectInputEvents") as? Bool ?? false
         MouseCenter.shared.log("SYS", "scene_connect", [
-            ("session", session.configuration.name),
+            ("session", session.configuration.name ?? "-"),
             ("scene", MouseCenter.sceneShape(windowScene)),
             ("supportsIndirectInputEvents", supportsIndirect ? "true" : "false"),
         ])

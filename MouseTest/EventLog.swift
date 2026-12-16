@@ -43,7 +43,7 @@ final class EventLog {
     }
 
     @discardableResult
-    func log(src: String, type: String, fields: [(String, String)] = [:], sync: Bool = true) -> String {
+    func log(src: String, type: String, fields: [(String, String)] = [], sync: Bool = true) -> String {
         let tms = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
         let mono = CACurrentMediaTime()
         var line = "t_ms=\(tms)\tmono=\(String(format: "%.6f", mono))\tsrc=\(src)\ttype=\(type)"
