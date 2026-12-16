@@ -1,0 +1,107 @@
+name: Build MouseTest IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build.yml"
+      - "project.yml"
+      - "MouseTest/**"
+
+concurrency:
+  group: mouse-test-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pick the newest Xcode installed on the runner (same pattern as BCD's
+      # build-ipa.yml) so the build uses the newest iOS SDK available.
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          NEWEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$NEWEST" ]; then
+            sudo xcode-select -s "$NEWEST/Contents/Developer"
+            echo "::notice::selected $NEWEST"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install xcodegen if missing
+        shell: bash
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned, iphoneos Release)
+        shell: bash
+        run: |
+          set +e
+          xcodebuild \
+            -project MouseTest.xcodeproj \
+            -scheme MouseTest \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build > build.log 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "::error::xcodebuild failed (rc=$rc)"
+            grep -nE "error:|warning:|fatal" build.log | tail -80 || true
+            tail -120 build.log
+            exit $rc
+          fi
+          grep -nE "warning:|error:" build.log | tail -40 || true
+          tail -20 build.log
+
+      - name: Package IPA and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/MouseTest.app
+          test -d "$APP"
+          rm -rf Payload MouseTest.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry MouseTest.ipa Payload
+          echo "== contents =="
+          unzip -l MouseTest.ipa
+          echo "== app dir =="
+          ls -la "$APP"
+          echo "== binary arch =="
+          lipo -info "$APP/MouseTest"
+          echo "== signing =="
+          (codesign -dv "$APP" 2>&1 || true) | head -5
+          echo "== Info.plist =="
+          plutil -p "$APP/Info.plist"
+          echo "== key checks =="
+          for k in CFBundleIdentifier CFBundleDisplayName CFBundleShortVersionString CFBundleVersion MinimumOSVersion UIApplicationSupportsIndirectInputEvents UIRequiresFullScreen UILaunchScreen UIApplicationSceneManifest; do
+            printf '%s: ' "$k"
+            /usr/libexec/PlistBuddy -c "Print :$k" "$APP/Info.plist" | tr '\n' ' '
+            echo
+          done
+          echo "== ipa sha256 =="
+          shasum -a 256 MouseTest.ipa | tee MouseTest.ipa.sha256
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseTest-ipa
+          path: |
+            MouseTest.ipa
+            MouseTest.ipa.sha256
+          if-no-files-found: error

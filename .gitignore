@@ -1,0 +1,9 @@
+build/
+Payload/
+MouseTest.xcodeproj/
+MouseTest/Info.plist
+MouseTest.ipa
+MouseTest.ipa.sha256
+build.log
+*.xcuserstate
+.DS_Store
