@@ -75,8 +75,9 @@ final class MouseCenter {
 
     static func vendor(_ mouse: GCMouse?) -> String {
         guard let mouse = mouse else { return "-" }
-        let v = mouse.vendorName
-        return v.isEmpty ? mouse.productCategory : v
+        if let v = mouse.vendorName, !v.isEmpty { return v }
+        let p = mouse.productCategory
+        return p.isEmpty ? "unknown" : p
     }
 
     func log(_ src: String, _ type: String, _ fields: [(String, String)] = [], sync: Bool = true) {
