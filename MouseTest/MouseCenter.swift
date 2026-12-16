@@ -66,6 +66,10 @@ final class MouseCenter {
     private var lockSystem = false
     private var lockChanges = 0
 
+    /// Called on the main thread when a granted system pointer lock ends while
+    /// the test app is still requesting it (for example after a hardware Esc).
+    var onUnexpectedLockLoss: (() -> Void)?
+
     private init() {}
 
     // MARK: formatting helpers
@@ -432,6 +436,7 @@ final class MouseCenter {
     func pointerLockNotification() {
         let locked = Self.lockIsLocked()
         lock.lock()
+        let wasLocked = lockSystem
         lockSystem = locked
         lockChanges += 1
         let changes = lockChanges
@@ -444,6 +449,9 @@ final class MouseCenter {
             ("trigger", "notification"),
             ("scene", Self.sceneShape(Self.activeWindowScene())),
         ])
+        if wasLocked && !locked && requested {
+            onUnexpectedLockLoss?()
+        }
     }
 
     func pointerLockCheck(trigger: String, requested: Bool? = nil) {

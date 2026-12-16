@@ -12,6 +12,8 @@ final class MouseTestViewController: UIViewController, UIGestureRecognizerDelega
     private let footerLabel = UILabel()
 
     private var lockRequested = false
+    private var relockSuspended = false
+    private var relockGeneration = 0
     private var uiTimer: Timer?
     private var pollTick = 0
     private var didStartup = false
@@ -21,7 +23,7 @@ final class MouseTestViewController: UIViewController, UIGestureRecognizerDelega
     private var scrollLastTranslation = CGPoint.zero
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-    override var prefersPointerLocked: Bool { lockRequested }
+    override var prefersPointerLocked: Bool { lockRequested && !relockSuspended }
 
     override func loadView() {
         mouseView.backgroundColor = UIColor(red: 0.045, green: 0.055, blue: 0.075, alpha: 1.0)
@@ -38,6 +40,9 @@ final class MouseTestViewController: UIViewController, UIGestureRecognizerDelega
         setupUI()
         installRecognizers()
         MouseCenter.shared.install()
+        MouseCenter.shared.onUnexpectedLockLoss = { [weak self] in
+            self?.handleUnexpectedLockLoss()
+        }
         MouseCenter.shared.pollInventory(force: true, why: "viewDidLoad")
         refreshUI()
     }
@@ -279,6 +284,8 @@ final class MouseTestViewController: UIViewController, UIGestureRecognizerDelega
     // MARK: Pointer lock (finger-only toggle)
 
     private func toggleLockByFinger() {
+        relockGeneration += 1
+        relockSuspended = false
         lockRequested.toggle()
         let on = lockRequested
         setNeedsUpdateOfPrefersPointerLocked()
@@ -292,6 +299,73 @@ final class MouseTestViewController: UIViewController, UIGestureRecognizerDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self = self else { return }
             MouseCenter.shared.pointerLockCheck(trigger: "after_request", requested: self.lockRequested)
+        }
+    }
+
+    // MARK: Esc / unexpected lock-loss relock diagnostics
+
+    /// iPadOS ends pointer lock on a hardware Escape. The app still wants the
+    /// lock, so try two ways of asking UIKit for it again and log which one,
+    /// if either, is honored. Purely diagnostic for the MouseTest app.
+    private func handleUnexpectedLockLoss() {
+        relockGeneration += 1
+        let gen = relockGeneration
+        relockSuspended = false
+        MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+            ("stage", "detected"),
+            ("gen", "\(gen)"),
+            ("requested", lockRequested ? "on" : "off"),
+            ("locked", MouseCenter.lockIsLocked() ? "true" : "false"),
+        ])
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self, gen == self.relockGeneration, self.lockRequested else { return }
+            let already = MouseCenter.lockIsLocked()
+            self.setNeedsUpdateOfPrefersPointerLocked()
+            MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+                ("stage", "same_true_update"),
+                ("gen", "\(gen)"),
+                ("locked_before", already ? "true" : "false"),
+            ])
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+                guard let self = self, gen == self.relockGeneration, self.lockRequested else { return }
+                let lockedNow = MouseCenter.lockIsLocked()
+                MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+                    ("stage", "same_true_result"),
+                    ("gen", "\(gen)"),
+                    ("locked", lockedNow ? "true" : "false"),
+                ])
+                if lockedNow { return }
+
+                self.relockSuspended = true
+                self.setNeedsUpdateOfPrefersPointerLocked()
+                MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+                    ("stage", "flip_false"),
+                    ("gen", "\(gen)"),
+                    ("locked", MouseCenter.lockIsLocked() ? "true" : "false"),
+                ])
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    guard let self = self, gen == self.relockGeneration, self.lockRequested else { return }
+                    self.relockSuspended = false
+                    self.setNeedsUpdateOfPrefersPointerLocked()
+                    MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+                        ("stage", "flip_true"),
+                        ("gen", "\(gen)"),
+                        ("locked", MouseCenter.lockIsLocked() ? "true" : "false"),
+                    ])
+
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                        guard let self = self, gen == self.relockGeneration, self.lockRequested else { return }
+                        MouseCenter.shared.log("SYS", "RELOCK_TEST", [
+                            ("stage", "flip_result"),
+                            ("gen", "\(gen)"),
+                            ("locked", MouseCenter.lockIsLocked() ? "true" : "false"),
+                        ])
+                    }
+                }
+            }
         }
     }
 }
