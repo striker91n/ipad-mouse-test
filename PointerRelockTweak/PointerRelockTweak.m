@@ -171,7 +171,7 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
            pr_vc_pref(pr_effective_vc(scene)));
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(lockChanged:)
-                                                 name:UIPointerLockState.didChangeNotification
+                                                 name:UIPointerLockStateDidChangeNotification
                                                object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(didActivate:)
@@ -187,7 +187,7 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     pr_log(@"%@ scene=%@ active=%ld full=%d locked=%d pref=%d vc=%@ burst=%d attempt=%ld",
            why, scene ? @"yes" : @"nil", (long)(scene ? scene.activationState : -1),
            pr_scene_full(scene), locked, pref,
-           vc ? NSStringFromClass(objectGetClass(vc)) : @"nil",
+           vc ? NSStringFromClass(object_getClass(vc)) : @"nil",
            self.burstActive, (long)self.attempt);
     (void)vc;
 }
@@ -275,7 +275,7 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     self.attempt += 1;
     BOOL escalate = self.attempt > 1;
     pr_log(@"burst attempt=%ld escalate=%d vc=%@", (long)self.attempt, escalate,
-           NSStringFromClass(objectGetClass(vc)));
+           NSStringFromClass(object_getClass(vc)));
     if (!escalate) {
         pr_call_set_needs(vc);
     } else {
