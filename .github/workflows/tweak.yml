@@ -1,0 +1,58 @@
+name: Build PointerRelock tweak (unsigned/ad-hoc)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/tweak.yml"
+      - "PointerRelockTweak/**"
+
+concurrency:
+  group: pointer-relock-tweak
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        shell: bash
+        run: |
+          NEWEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$NEWEST" ]; then sudo xcode-select -s "$NEWEST/Contents/Developer"; fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build tweak dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=16.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -fmodules \
+            -isysroot "$SDK" \
+            -framework Foundation -framework UIKit -framework GameController \
+            -Wl,-install_name,@rpath/PointerRelockTweak.dylib \
+            PointerRelockTweak/PointerRelockTweak.m \
+            -o PointerRelockTweak.dylib
+          codesign --force --sign - PointerRelockTweak.dylib
+          lipo -info PointerRelockTweak.dylib
+          codesign -dv PointerRelockTweak.dylib 2>&1 | head -8 || true
+          shasum -a 256 PointerRelockTweak.dylib | tee PointerRelockTweak.dylib.sha256
+
+      - name: Upload tweak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PointerRelockTweak
+          path: |
+            PointerRelockTweak.dylib
+            PointerRelockTweak.dylib.sha256
+          if-no-files-found: error

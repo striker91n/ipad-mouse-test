@@ -1,0 +1,317 @@
+// PointerRelockTweak.dylib
+//
+// LiveContainer global tweak for Minecraft Bedrock (com.mojang.minecraftpe) only.
+// iPadOS ends UIKit pointer lock by itself on a hardware Escape press even when
+// the app still wants the pointer captured.  This tweak observes lock drops and
+// explicit `setNeedsUpdateOfPrefersPointerLocked` requests, logs them, and runs
+// a short bounded re-lock burst (re-assert, then two real false->true
+// transitions) when the app still prefers the lock.
+//
+// Diagnostic file: <Bedrock Documents>/pointer-relock.log
+
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <GameController/GameController.h>
+#import <objc/runtime.h>
+#import <stdio.h>
+
+static NSString *const kTargetBundle = @"com.mojang.minecraftpe";
+static char kForceOffKey;
+static char kSwizzleKey;
+static IMP gOrigSetNeeds;
+static NSMutableDictionary *gOrigPrefersByClass; // NSValue(Class) -> NSValue(IMP)
+static void pr_setNeedsHooked(id self, SEL _cmd);
+
+static void pr_log(NSString *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
+    va_end(args);
+    NSString *line = [NSString stringWithFormat:@"%.3f %@\n", CACurrentMediaTime(), msg];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length > 0) {
+        NSString *path = [docs stringByAppendingPathComponent:@"pointer-relock.log"];
+        FILE *f = fopen(path.UTF8String, "a");
+        if (f) {
+            fputs(line.UTF8String, f);
+            fflush(f);
+            fclose(f);
+        }
+    }
+    NSLog(@"[PointerRelock] %@", msg);
+}
+
+static BOOL pr_is_target(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached == 1;
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+    NSString *path = NSBundle.mainBundle.bundlePath ?: @"";
+    cached = ([bid isEqualToString:kTargetBundle] ||
+              [path rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound) ? 1 : 0;
+    return cached == 1;
+}
+
+static UIWindowScene *pr_active_scene(void) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
+    }
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if ([s isKindOfClass:UIWindowScene.class]) return (UIWindowScene *)s;
+    }
+    return nil;
+}
+
+static UIWindow *pr_key_window(UIWindowScene *scene) {
+    UIWindow *first = nil;
+    for (UIWindow *w in scene.windows) {
+        if (!first) first = w;
+        if (w.isKeyWindow) return w;
+    }
+    return first;
+}
+
+static BOOL pr_scene_full(UIWindowScene *scene) {
+    if (!scene) return NO;
+    CGSize win = pr_key_window(scene).bounds.size;
+    CGSize scr = scene.screen.bounds.size;
+    if (win.width <= 0 || win.height <= 0) return NO;
+    return (fabs(win.width - scr.width) < 1 && fabs(win.height - scr.height) < 1) ||
+           (fabs(win.width - scr.height) < 1 && fabs(win.height - scr.width) < 1);
+}
+
+static UIViewController *pr_effective_vc(UIWindowScene *scene) {
+    UIViewController *vc = pr_key_window(scene).rootViewController;
+    NSInteger guard = 0;
+    while (vc && guard++ < 12) {
+        UIViewController *child = vc.childViewControllerForPointerLock;
+        if (!child || child == vc) break;
+        vc = child;
+    }
+    return vc;
+}
+
+static BOOL pr_vc_pref(UIViewController *vc) {
+    if (!vc) return NO;
+    if (![vc respondsToSelector:@selector(prefersPointerLocked)]) return NO;
+    return vc.prefersPointerLocked;
+}
+
+static void pr_call_set_needs(UIViewController *vc) {
+    if (!vc) return;
+    if (gOrigSetNeeds) {
+        ((void (*)(id, SEL))gOrigSetNeeds)(vc, @selector(setNeedsUpdateOfPrefersPointerLocked));
+    } else {
+        [vc setNeedsUpdateOfPrefersPointerLocked];
+    }
+}
+
+static BOOL pr_wrapped_prefers(id self, SEL _cmd) {
+    if ([objc_getAssociatedObject(self, &kForceOffKey) boolValue]) return NO;
+    Class c = object_getClass(self);
+    while (c) {
+        NSValue *v = gOrigPrefersByClass[[NSValue valueWithPointer:(__bridge void *)c]];
+        if (v) {
+            BOOL (*orig)(id, SEL) = [v pointerValue];
+            return orig ? orig(self, _cmd) : NO;
+        }
+        c = class_getSuperclass(c);
+    }
+    return NO;
+}
+
+static void pr_ensure_pref_swizzle(UIViewController *vc) {
+    if (!vc) return;
+    Class cls = object_getClass(vc);
+    if (objc_getAssociatedObject(cls, &kSwizzleKey)) return;
+    Method m = class_getInstanceMethod(cls, @selector(prefersPointerLocked));
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    const char *types = method_getTypeEncoding(m);
+    if (class_addMethod(cls, @selector(prefersPointerLocked), (IMP)pr_wrapped_prefers, types)) {
+        // If class did not define its own method, class_addMethod installed our
+        // override; the inherited implementation is still `orig`.
+    } else if (!class_replaceMethod(cls, @selector(prefersPointerLocked), (IMP)pr_wrapped_prefers, types)) {
+        return;
+    }
+    gOrigPrefersByClass[[NSValue valueWithPointer:(__bridge void *)cls]] = [NSValue valueWithPointer:orig];
+    objc_setAssociatedObject(cls, &kSwizzleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    pr_log(@"swizzled prefersPointerLocked on %@", NSStringFromClass(cls));
+}
+
+@interface PRRelock : NSObject
+@property(nonatomic, strong) UIWindowScene *scene;
+@property(nonatomic, assign) BOOL wasLocked;
+@property(nonatomic, assign) BOOL burstActive;
+@property(nonatomic, assign) NSInteger attempt;
+@property(nonatomic, assign) CFTimeInterval burstStart;
+@end
+
+@implementation PRRelock
+
++ (instancetype)shared {
+    static PRRelock *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [PRRelock new]; });
+    return s;
+}
+
+- (void)install {
+    gOrigPrefersByClass = [NSMutableDictionary dictionary];
+    Method setNeeds = class_getInstanceMethod(UIViewController.class, @selector(setNeedsUpdateOfPrefersPointerLocked));
+    if (setNeeds) {
+        gOrigSetNeeds = method_setImplementation(setNeeds, (IMP)pr_setNeedsHooked);
+    }
+    UIWindowScene *scene = pr_active_scene();
+    self.wasLocked = scene.pointerLockState.isLocked;
+    pr_log(@"installed bundle=%@ path=%@ scene=%@ locked=%d full=%d pref=%d",
+           NSBundle.mainBundle.bundleIdentifier, NSBundle.mainBundle.bundlePath,
+           NSStringFromClass(object_getClass(scene)), self.wasLocked, pr_scene_full(scene),
+           pr_vc_pref(pr_effective_vc(scene)));
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(lockChanged:)
+                                                 name:UIPointerLockState.didChangeNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(didActivate:)
+                                                 name:UISceneDidActivateNotification
+                                               object:nil];
+}
+
+- (void)logState:(NSString *)why {
+    UIWindowScene *scene = pr_active_scene();
+    UIViewController *vc = pr_effective_vc(scene);
+    BOOL locked = scene.pointerLockState.isLocked;
+    BOOL pref = pr_vc_pref(vc);
+    pr_log(@"%@ scene=%@ active=%ld full=%d locked=%d pref=%d vc=%@ burst=%d attempt=%ld",
+           why, scene ? @"yes" : @"nil", (long)(scene ? scene.activationState : -1),
+           pr_scene_full(scene), locked, pref,
+           vc ? NSStringFromClass(objectGetClass(vc)) : @"nil",
+           self.burstActive, (long)self.attempt);
+    (void)vc;
+}
+
+- (void)lockChanged:(NSNotification *)note {
+    UIWindowScene *scene = pr_active_scene();
+    if (!scene) return;
+    BOOL locked = scene.pointerLockState.isLocked;
+    [self logState:[NSString stringWithFormat:@"lockChanged locked=%d", locked]];
+    if (locked) {
+        self.wasLocked = YES;
+        self.burstActive = NO;
+        self.attempt = 0;
+        return;
+    }
+    BOOL pref = pr_vc_pref(pr_effective_vc(scene));
+    if (self.wasLocked && pref) {
+        [self beginBurst:scene reason:@"lock_drop_still_preferred"];
+    }
+    self.wasLocked = NO;
+}
+
+- (void)didActivate:(NSNotification *)note {
+    [self logState:@"sceneActivated"];
+    UIWindowScene *scene = pr_active_scene();
+    if (scene) self.wasLocked = scene.pointerLockState.isLocked;
+}
+
+- (void)explicitSetNeedsOn:(UIViewController *)vc {
+    [self logState:@"explicitSetNeeds"];
+    UIWindowScene *scene = vc.view.window.windowScene ?: pr_active_scene();
+    if (!scene || scene.activationState != UISceneActivationStateForegroundActive) return;
+    if (!pr_scene_full(scene)) return;
+    if (scene.pointerLockState.isLocked) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        PRRelock *s = weakSelf;
+        if (!s) return;
+        UIWindowScene *cur = pr_active_scene();
+        if (!cur || cur.activationState != UISceneActivationStateForegroundActive) return;
+        if (cur.pointerLockState.isLocked) return;
+        UIViewController *eff = pr_effective_vc(cur);
+        if (!pr_vc_pref(eff)) return;
+        [s beginBurst:cur reason:@"explicit_setneeds_retry"];
+    });
+}
+
+- (void)beginBurst:(UIWindowScene *)scene reason:(NSString *)reason {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.burstActive && (now - self.burstStart) < 2.0) return;
+    self.burstActive = YES;
+    self.burstStart = now;
+    self.attempt = 0;
+    self.scene = scene;
+    pr_log(@"burst begin reason=%@", reason);
+    [self attemptNext];
+}
+
+- (void)attemptNext {
+    if (!self.burstActive) return;
+    UIWindowScene *scene = pr_active_scene();
+    if (!scene || scene.activationState != UISceneActivationStateForegroundActive || !pr_scene_full(scene)) {
+        pr_log(@"burst stop: scene not active/full");
+        self.burstActive = NO;
+        return;
+    }
+    if (scene.pointerLockState.isLocked) {
+        pr_log(@"burst success attempt=%ld", (long)self.attempt);
+        self.burstActive = NO;
+        self.attempt = 0;
+        return;
+    }
+    UIViewController *vc = pr_effective_vc(scene);
+    if (!pr_vc_pref(vc)) {
+        pr_log(@"burst stop: app no longer prefers lock");
+        self.burstActive = NO;
+        return;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.attempt >= 3 || (now - self.burstStart) > 2.0) {
+        pr_log(@"burst give-up attempts=%ld", (long)self.attempt);
+        self.burstActive = NO;
+        return;
+    }
+    self.attempt += 1;
+    BOOL escalate = self.attempt > 1;
+    pr_log(@"burst attempt=%ld escalate=%d vc=%@", (long)self.attempt, escalate,
+           NSStringFromClass(objectGetClass(vc)));
+    if (!escalate) {
+        pr_call_set_needs(vc);
+    } else {
+        pr_ensure_pref_swizzle(vc);
+        objc_setAssociatedObject(vc, &kForceOffKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        pr_call_set_needs(vc);
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            objc_setAssociatedObject(vc, &kForceOffKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            pr_call_set_needs(vc);
+            (void)weakSelf;
+        });
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        PRRelock *s = weakSelf;
+        if (!s) return;
+        [s logState:@"burst check"];
+        [s attemptNext];
+    });
+}
+
+@end
+
+static void pr_setNeedsHooked(id self, SEL _cmd) {
+    if (gOrigSetNeeds) {
+        ((void (*)(id, SEL))gOrigSetNeeds)(self, _cmd);
+    }
+    if (!pr_is_target()) return;
+    if (![self isKindOfClass:UIViewController.class]) return;
+    [PRRelock.shared explicitSetNeedsOn:(UIViewController *)self];
+}
+
+__attribute__((constructor)) static void pr_constructor(void) {
+    if (!pr_is_target()) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [PRRelock.shared install];
+    });
+}
