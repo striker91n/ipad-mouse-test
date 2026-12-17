@@ -98,7 +98,12 @@ static NSString *pr_scene_desc(UIWindowScene *scene) {
     if (!scene) return @"nil";
     UIPointerLockState *pls = scene.pointerLockState;
     UIWindow *kw = pr_key_window(scene);
-    return [NSString stringWithFormat:@"pls=%@ role=%@ appState=%ld coord=%@ sceneFrame=%@ screen=%@ win=%@ key=%d hidden=%d level=%.0f",
+    GCMouse *gm = GCMouse.current;
+    NSArray<GCMouse *> *mice = GCMouse.mice;
+    return [NSString stringWithFormat:@"gcMouse=%@ mice=%lu plsDesc=%@ pls=%@ role=%@ appState=%ld coord=%@ screen=%@ win=%@ key=%d hidden=%d level=%.0f",
+            gm ? (gm.vendorName ?: @"yes") : @"nil",
+            (unsigned long)mice.count,
+            pls ? [pls description] : @"nil",
             pls ? @"nonnull" : @"nil",
             scene.session.role ?: @"nil",
             (long)UIApplication.sharedApplication.applicationState,
