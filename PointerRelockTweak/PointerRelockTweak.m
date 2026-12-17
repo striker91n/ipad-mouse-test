@@ -24,32 +24,49 @@ static IMP gOrigSetNeeds;
 static NSMutableDictionary *gOrigPrefersByClass; // NSValue(Class) -> NSValue(IMP)
 static void pr_setNeedsHooked(id self, SEL _cmd);
 
+static NSString *pr_docs_path(void) {
+    NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = dirs.firstObject;
+    if (docs.length > 0) return [docs stringByAppendingPathComponent:@"pointer-relock.log"];
+    return nil;
+}
+
+static void pr_append(NSString *path, NSString *line) {
+    if (path.length == 0) return;
+    FILE *f = fopen(path.UTF8String, "a");
+    if (f) {
+        fputs(line.UTF8String, f);
+        fflush(f);
+        fclose(f);
+    }
+}
+
 static void pr_log(NSString *fmt, ...) {
     va_list args;
     va_start(args, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:args];
     va_end(args);
     NSString *line = [NSString stringWithFormat:@"%.3f %@\n", CACurrentMediaTime(), msg];
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    if (docs.length > 0) {
-        NSString *path = [docs stringByAppendingPathComponent:@"pointer-relock.log"];
-        FILE *f = fopen(path.UTF8String, "a");
-        if (f) {
-            fputs(line.UTF8String, f);
-            fflush(f);
-            fclose(f);
-        }
-    }
+    pr_append(pr_docs_path(), line);
+    pr_append([NSTemporaryDirectory() stringByAppendingPathComponent:@"pointer-relock.log"], line);
     NSLog(@"[PointerRelock] %@", msg);
 }
 
 static BOOL pr_is_target(void) {
     static int cached = -1;
     if (cached >= 0) return cached == 1;
-    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    NSString *path = NSBundle.mainBundle.bundlePath ?: @"";
+    NSBundle *mb = NSBundle.mainBundle;
+    NSString *bid = mb.bundleIdentifier ?: @"";
+    NSString *path = mb.bundlePath ?: @"";
+    NSString *execPath = mb.executablePath ?: @"";
+    NSString *proc = NSProcessInfo.processInfo.processName ?: @"";
+    NSString *argv0 = NSProcessInfo.processInfo.arguments.firstObject ?: @"";
     BOOL match = [pr_target_bundles() containsObject:bid] ||
                  [path rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound ||
+                 [execPath rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound ||
+                 [argv0 rangeOfString:@"com.mojang.minecraftpe.app"].location != NSNotFound ||
+                 [proc isEqualToString:@"minecraftpe"] ||
+                 [proc isEqualToString:@"MouseTest"] ||
                  [path rangeOfString:@"com.familypc.mousetest.app"].location != NSNotFound;
     cached = match ? 1 : 0;
     return cached == 1;
@@ -314,7 +331,18 @@ static void pr_setNeedsHooked(id self, SEL _cmd) {
 }
 
 __attribute__((constructor)) static void pr_constructor(void) {
-    if (!pr_is_target()) return;
+    BOOL target = pr_is_target();
+    NSString *bootLine = [NSString stringWithFormat:@"%.3f boot target=%d bundle=%@ path=%@ exec=%@ proc=%@ argv0=%@ docs=%@ tmp=%@\n",
+                          CACurrentMediaTime(), target,
+                          NSBundle.mainBundle.bundleIdentifier ?: @"",
+                          NSBundle.mainBundle.bundlePath ?: @"",
+                          NSBundle.mainBundle.executablePath ?: @"",
+                          NSProcessInfo.processInfo.processName ?: @"",
+                          NSProcessInfo.processInfo.arguments.firstObject ?: @"",
+                          NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"",
+                          NSTemporaryDirectory() ?: @""];
+    pr_append([NSTemporaryDirectory() stringByAppendingPathComponent:@"pointer-relock-boot.log"], bootLine);
+    if (!target) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [PRRelock.shared install];
     });
