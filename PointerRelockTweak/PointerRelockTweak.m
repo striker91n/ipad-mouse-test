@@ -100,20 +100,44 @@ static NSString *pr_scene_desc(UIWindowScene *scene) {
     UIWindow *kw = pr_key_window(scene);
     GCMouse *gm = GCMouse.current;
     NSArray<GCMouse *> *mice = GCMouse.mice;
-    return [NSString stringWithFormat:@"gcMouse=%@ mice=%lu plsDesc=%@ pls=%@ role=%@ appState=%ld coord=%@ screen=%@ win=%@ key=%d hidden=%d level=%.0f",
+    BOOL locked = pls.isLocked;
+    NSString *root = nil;
+    if (kw.rootViewController) {
+        UIViewController *eff = pr_effective_vc(scene);
+        root = [NSString stringWithFormat:@"%@ eff=%@", NSStringFromClass(object_getClass(kw.rootViewController)), eff ? NSStringFromClass(object_getClass(eff)) : @"nil"];
+    } else {
+        root = @"nil";
+    }
+    return [NSString stringWithFormat:@"gcMouse=%@ mice=%lu scene=%p pls=%p locked=%d plsDesc=%@ role=%@ appState=%ld coord=%@ screen=%@ win=%@ key=%d hidden=%d level=%.0f root=%@",
             gm ? (gm.vendorName ?: @"yes") : @"nil",
             (unsigned long)mice.count,
+            (__bridge void *)scene,
+            (__bridge void *)pls,
+            locked,
             pls ? [pls description] : @"nil",
-            pls ? @"nonnull" : @"nil",
             scene.session.role ?: @"nil",
             (long)UIApplication.sharedApplication.applicationState,
             NSStringFromCGRect(scene.coordinateSpace.bounds),
-            NSStringFromCGRect(scene.session ? (CGRect){CGPointZero, scene.session ? CGSizeZero : CGSizeZero} : CGRectZero),
             NSStringFromCGRect(scene.screen.bounds),
             NSStringFromCGRect(kw.bounds),
             kw.isKeyWindow,
             kw.hidden,
-            kw.windowLevel];
+            kw.windowLevel,
+            root];
+}
+
+static NSString *pr_all_scenes_desc(void) {
+    NSMutableString *out = [NSMutableString string];
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)sc;
+        UIWindow *kw = pr_key_window(ws);
+        [out appendFormat:@" [%p act=%ld pls=%p locked=%d win=%p root=%@]",
+         (__bridge void *)ws, (long)ws.activationState, (__bridge void *)ws.pointerLockState,
+         ws.pointerLockState.isLocked, (__bridge void *)kw,
+         kw.rootViewController ? NSStringFromClass(object_getClass(kw.rootViewController)) : @"nil"];
+    }
+    return out;
 }
 
 static BOOL pr_scene_full(UIWindowScene *scene) {
@@ -219,10 +243,20 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
            NSBundle.mainBundle.bundleIdentifier, NSBundle.mainBundle.bundlePath,
            NSStringFromClass(object_getClass(scene)), self.wasLocked, pr_scene_full(scene),
            pr_vc_pref(pr_effective_vc(scene)), pr_scene_desc(scene));
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(lockChanged:)
-                                                 name:UIPointerLockStateDidChangeNotification
-                                               object:nil];
+    __weak typeof(self) weakLockSelf = self;
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIPointerLockStateDidChangeNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        PRRelock *s = weakLockSelf;
+        if (!s) return;
+        id obj = note.object;
+        BOOL rawLocked = NO;
+        if ([obj isKindOfClass:UIPointerLockState.class]) rawLocked = ((UIPointerLockState *)obj).isLocked;
+        pr_log(@"notif obj=%p rawLocked=%d userInfo=%@ scenes=%@", (__bridge void *)obj, rawLocked,
+               note.userInfo, pr_all_scenes_desc());
+        [s lockChanged:note];
+    }];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(didActivate:)
                                                  name:UISceneDidActivateNotification
@@ -239,9 +273,9 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     BOOL pref = pr_vc_pref(vc);
     NSInteger active = (NSInteger)scene.activationState;
     if (pref != self.lastPref || locked != self.lastLocked || active != self.lastActive) {
-        pr_log(@"poll pref=%d locked=%d active=%ld full=%d vc=%@ %@",
+        pr_log(@"poll pref=%d locked=%d active=%ld full=%d vc=%@ %@ scenes=%@",
                pref, locked, (long)active, pr_scene_full(scene),
-               vc ? NSStringFromClass(object_getClass(vc)) : @"nil", pr_scene_desc(scene));
+               vc ? NSStringFromClass(object_getClass(vc)) : @"nil", pr_scene_desc(scene), pr_all_scenes_desc());
         if (!pref || locked) {
             self.autoBurstCount = 0;
         }
