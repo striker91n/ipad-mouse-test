@@ -330,7 +330,27 @@ static void pr_setNeedsHooked(id self, SEL _cmd) {
     [PRRelock.shared explicitSetNeedsOn:(UIViewController *)self];
 }
 
+static void pr_boot_marker(void) {
+    char line[1024];
+    const char *home = getenv("HOME") ?: "";
+    const char *tmp = getenv("TMPDIR") ?: "";
+    snprintf(line, sizeof(line), "boot pid=%d home=%s tmp=%s\n", getpid(), home, tmp);
+    const char *paths[6];
+    char p1[512], p2[512], p3[512];
+    snprintf(p1, sizeof(p1), "%s/Documents/pointer-relock-boot.log", home);
+    snprintf(p2, sizeof(p2), "%s/pointer-relock-boot.log", tmp);
+    snprintf(p3, sizeof(p3), "/tmp/pointer-relock-boot.log");
+    paths[0] = p1; paths[1] = p2; paths[2] = p3; paths[3] = NULL;
+    for (int i = 0; paths[i]; i++) {
+        if (paths[i][0] == '/') {
+            FILE *f = fopen(paths[i], "a");
+            if (f) { fputs(line, f); fflush(f); fclose(f); }
+        }
+    }
+}
+
 __attribute__((constructor)) static void pr_constructor(void) {
+    pr_boot_marker();
     BOOL target = pr_is_target();
     NSString *bootLine = [NSString stringWithFormat:@"%.3f boot target=%d bundle=%@ path=%@ exec=%@ proc=%@ argv0=%@ docs=%@ tmp=%@\n",
                           CACurrentMediaTime(), target,
