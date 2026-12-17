@@ -94,6 +94,8 @@ static UIWindow *pr_key_window(UIWindowScene *scene) {
     return first;
 }
 
+static UIViewController *pr_effective_vc(UIWindowScene *scene);
+
 static NSString *pr_scene_desc(UIWindowScene *scene) {
     if (!scene) return @"nil";
     UIPointerLockState *pls = scene.pointerLockState;
