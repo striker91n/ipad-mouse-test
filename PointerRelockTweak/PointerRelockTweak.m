@@ -168,6 +168,12 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
 @property(nonatomic, assign) BOOL burstActive;
 @property(nonatomic, assign) NSInteger attempt;
 @property(nonatomic, assign) CFTimeInterval burstStart;
+@property(nonatomic, strong) NSTimer *pollTimer;
+@property(nonatomic, assign) BOOL lastPref;
+@property(nonatomic, assign) BOOL lastLocked;
+@property(nonatomic, assign) NSInteger lastActive;
+@property(nonatomic, assign) CFTimeInterval lastAutoBurst;
+@property(nonatomic, assign) NSInteger autoBurstCount;
 @end
 
 @implementation PRRelock
@@ -199,6 +205,39 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
                                              selector:@selector(didActivate:)
                                                  name:UISceneDidActivateNotification
                                                object:nil];
+    self.pollTimer = [NSTimer timerWithTimeInterval:0.4 target:self selector:@selector(pollTick) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.pollTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)pollTick {
+    UIWindowScene *scene = pr_active_scene();
+    if (!scene) return;
+    UIViewController *vc = pr_effective_vc(scene);
+    BOOL locked = scene.pointerLockState.isLocked;
+    BOOL pref = pr_vc_pref(vc);
+    NSInteger active = (NSInteger)scene.activationState;
+    if (pref != self.lastPref || locked != self.lastLocked || active != self.lastActive) {
+        pr_log(@"poll pref=%d locked=%d active=%ld full=%d vc=%@",
+               pref, locked, (long)active, pr_scene_full(scene),
+               vc ? NSStringFromClass(object_getClass(vc)) : @"nil");
+        if (!pref || locked) {
+            self.autoBurstCount = 0;
+        }
+        self.lastPref = pref;
+        self.lastLocked = locked;
+        self.lastActive = active;
+    }
+    if (locked) return;
+    if (!pref) { self.autoBurstCount = 0; return; }
+    if (active != UISceneActivationStateForegroundActive || !pr_scene_full(scene)) return;
+    if (self.burstActive) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.autoBurstCount >= 4) return;
+    if (now - self.lastAutoBurst < 1.5) return;
+    self.lastAutoBurst = now;
+    self.autoBurstCount += 1;
+    pr_log(@"auto relock trigger count=%ld pref=1 locked=0", (long)self.autoBurstCount);
+    [self beginBurst:scene reason:@"poll pref true unlocked"];
 }
 
 - (void)logState:(NSString *)why {
