@@ -14,6 +14,7 @@
 #import <GameController/GameController.h>
 #import <objc/runtime.h>
 #import <stdio.h>
+#include <unistd.h>
 
 static NSArray<NSString *> *pr_target_bundles(void) {
     return @[@"com.mojang.minecraftpe", @"com.familypc.mousetest"];
