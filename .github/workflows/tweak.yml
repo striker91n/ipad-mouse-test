@@ -8,10 +8,6 @@ on:
       - ".github/workflows/tweak.yml"
       - "PointerRelockTweak/**"
 
-concurrency:
-  group: pointer-relock-tweak
-  cancel-in-progress: true
-
 jobs:
   build:
     runs-on: macos-14
