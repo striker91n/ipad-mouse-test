@@ -94,6 +94,23 @@ static UIWindow *pr_key_window(UIWindowScene *scene) {
     return first;
 }
 
+static NSString *pr_scene_desc(UIWindowScene *scene) {
+    if (!scene) return @"nil";
+    UIPointerLockState *pls = scene.pointerLockState;
+    UIWindow *kw = pr_key_window(scene);
+    return [NSString stringWithFormat:@"pls=%@ role=%@ appState=%ld coord=%@ sceneFrame=%@ screen=%@ win=%@ key=%d hidden=%d level=%.0f",
+            pls ? @"nonnull" : @"nil",
+            scene.session.role ?: @"nil",
+            (long)UIApplication.sharedApplication.applicationState,
+            NSStringFromCGRect(scene.coordinateSpace.bounds),
+            NSStringFromCGRect(scene.session ? (CGRect){CGPointZero, scene.session ? CGSizeZero : CGSizeZero} : CGRectZero),
+            NSStringFromCGRect(scene.screen.bounds),
+            NSStringFromCGRect(kw.bounds),
+            kw.isKeyWindow,
+            kw.hidden,
+            kw.windowLevel];
+}
+
 static BOOL pr_scene_full(UIWindowScene *scene) {
     if (!scene) return NO;
     CGSize win = pr_key_window(scene).bounds.size;
@@ -193,10 +210,10 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     }
     UIWindowScene *scene = pr_active_scene();
     self.wasLocked = scene.pointerLockState.isLocked;
-    pr_log(@"installed bundle=%@ path=%@ scene=%@ locked=%d full=%d pref=%d",
+    pr_log(@"installed bundle=%@ path=%@ scene=%@ locked=%d full=%d pref=%d %@",
            NSBundle.mainBundle.bundleIdentifier, NSBundle.mainBundle.bundlePath,
            NSStringFromClass(object_getClass(scene)), self.wasLocked, pr_scene_full(scene),
-           pr_vc_pref(pr_effective_vc(scene)));
+           pr_vc_pref(pr_effective_vc(scene)), pr_scene_desc(scene));
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(lockChanged:)
                                                  name:UIPointerLockStateDidChangeNotification
@@ -217,9 +234,9 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     BOOL pref = pr_vc_pref(vc);
     NSInteger active = (NSInteger)scene.activationState;
     if (pref != self.lastPref || locked != self.lastLocked || active != self.lastActive) {
-        pr_log(@"poll pref=%d locked=%d active=%ld full=%d vc=%@",
+        pr_log(@"poll pref=%d locked=%d active=%ld full=%d vc=%@ %@",
                pref, locked, (long)active, pr_scene_full(scene),
-               vc ? NSStringFromClass(object_getClass(vc)) : @"nil");
+               vc ? NSStringFromClass(object_getClass(vc)) : @"nil", pr_scene_desc(scene));
         if (!pref || locked) {
             self.autoBurstCount = 0;
         }
@@ -245,11 +262,11 @@ static void pr_ensure_pref_swizzle(UIViewController *vc) {
     UIViewController *vc = pr_effective_vc(scene);
     BOOL locked = scene.pointerLockState.isLocked;
     BOOL pref = pr_vc_pref(vc);
-    pr_log(@"%@ scene=%@ active=%ld full=%d locked=%d pref=%d vc=%@ burst=%d attempt=%ld",
+    pr_log(@"%@ scene=%@ active=%ld full=%d locked=%d pref=%d vc=%@ burst=%d attempt=%ld %@",
            why, scene ? @"yes" : @"nil", (long)(scene ? scene.activationState : -1),
            pr_scene_full(scene), locked, pref,
            vc ? NSStringFromClass(object_getClass(vc)) : @"nil",
-           self.burstActive, (long)self.attempt);
+           self.burstActive, (long)self.attempt, pr_scene_desc(scene));
     (void)vc;
 }
 
